@@ -109,3 +109,41 @@ class BleTest {
         assertTrue(CaptureFormat.header(linkedMapOf("model" to "samsung SM-A346B")).endsWith("model=samsung_SM-A346B"))
     }
 }
+
+class TimelineTest {
+    private fun line(sec: Double, addr: String, dev: String, adv: String = "020106", rssi: Int = -50) =
+        "${1_765_000_000_000_000L + (sec * 1e6).toLong()},0,-1,$addr,1,0,$rssi,$adv,$dev,mac"
+
+    @Test fun gapsRotationAndNeverSeen() {
+        val lines = buildList {
+            add("# blescan v1 fields=x model=samsung_SM-X sdk=36 scan_type=passive devices=phone+tablet+watch")
+            var t = 0.0
+            while (t < 600) {
+                if (t !in 120.0..180.0) add(line(t, if (t < 300) "52:00:00:00:00:01" else "52:00:00:00:00:02", "phone",
+                    adv = if (t < 300) "0201060aff750001020304" else "0201060aff750001029999"))
+                add(line(t + 0.1, "c1:22:33:44:55:66", "tablet"))
+                t += 1.0
+            }
+            add("not,a,line")
+            add("# end packets=1 kept=1 dropped_not_allowlisted=0")
+        }
+        val r = io.github.wuttttta.blescan.capture.Timeline.parse(lines.asSequence())
+        assertEquals(listOf("phone", "tablet", "watch"), r.devices.map { it.label })
+        assertEquals(1, r.malformed)
+        assertEquals("packets=1 kept=1 dropped_not_allowlisted=0", r.footer)
+        assertEquals(10, r.bucketS)
+        val phone = r.devices[0]
+        assertEquals(2, phone.addrs.size)
+        assertTrue(phone.events.any { it.text.startsWith("silent 6") })
+        val rot = phone.events.single { it.text.startsWith("new address") }
+        assertTrue(rot.text, rot.text.contains("9/11 bytes unchanged"))
+        assertTrue(r.devices[1].events.isEmpty())
+        assertEquals("never heard in this capture", r.devices[2].events.single().text)
+        assertEquals(0, phone.buckets[15].count)       // 150 s: phone off
+        assertTrue(phone.buckets[5].count > 0)
+    }
+
+    @Test fun identicalPayloadFlagged() {
+        assertTrue(io.github.wuttttta.blescan.capture.Timeline.compare("0201", "0201").startsWith("payload identical"))
+    }
+}

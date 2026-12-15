@@ -383,11 +383,18 @@ private fun FilesTab(state: ScanState) {
     val ctx = LocalContext.current
     var files by remember { mutableStateOf(Captures.list(ctx)) }
     var confirmDelete by remember { mutableStateOf<File?>(null) }
+    var viewing by remember { mutableStateOf<File?>(null) }
     LaunchedEffect(state.running, state.file) { files = Captures.list(ctx) }
 
+    val open = viewing
+    if (open != null) {
+        TimelineView(open) { viewing = null }
+        return
+    }
+
     Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Captures hold only allowlisted packets. Share one to the Pi and run " +
-            "host/ingest.py --android-csv <file>.", fontSize = 13.sp)
+        Text("Captures hold only allowlisted packets. View shows the timeline here; Share sends the " +
+            "file elsewhere (e.g. the Pi: host/ingest.py --android-csv <file>).", fontSize = 13.sp)
         if (files.isEmpty()) Text("No captures yet.", fontSize = 13.sp)
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(files, key = { it.name }) { f ->
@@ -397,6 +404,7 @@ private fun FilesTab(state: ScanState) {
                         Text("%.1f KB".format(f.length() / 1024.0) +
                             if (state.running && state.file == f.name) " · recording" else "", fontSize = 12.sp)
                         Row {
+                            TextButton(onClick = { viewing = f }) { Text("View") }
                             TextButton(onClick = { share(ctx, f) }) { Text("Share") }
                             TextButton(enabled = !(state.running && state.file == f.name),
                                 onClick = { confirmDelete = f }) { Text("Delete") }
