@@ -32,7 +32,11 @@ captures in a CSV format that the lab's host pipeline (`host/ingest.py --android
 2. **Devices**: add each target. Use *Copy* / *Paste* to move the allowlist between devices.
 3. **Capture**: *Start capture*. Each allowlisted device shows **ON** while heard, or how long it
    has been silent. Keep the screen on: Android pauses unfiltered scans while it is off.
-4. **Files**: share a capture (e.g. to the Pi), then on the host:
+4. **Files → View**: the capture's timeline, on the device. One strip per device across the whole
+   capture (colour = address, grey = silent), then the events: silences, each new address, and
+   whether the payload stayed the same across the address change (if it did, the old and new
+   addresses can be linked: the carry-over leak of Becker et al., PoPETs 2019).
+5. **Files → Share** sends the file elsewhere, e.g. to the lab's host pipeline:
    `python host/ingest.py --android-csv blescan-….csv --devices allowlist.json`
 
 ## Capture format
