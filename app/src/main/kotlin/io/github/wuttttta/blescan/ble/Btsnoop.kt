@@ -24,51 +24,107 @@ object Btsnoop {
         val identityType: Int?,     // 0 public, 1 static random
     )
 
-    private val MAGIC = "btsnoop\u0000".toByteArray(Charsets.ISO_8859_1)
-
-    /** Accepts a btsnoop file or a zip (bug report); returns unique keys found. */
-    fun find(input: InputStream, maxBytes: Int = 512 * 1024 * 1024): List<Key> {
-        val head = input.readNBytesCompat(MAGIC.size)
-        val rest = input
-        return when {
-            head.contentEquals(MAGIC) -> parse(head + rest.readNBytesCompat(maxBytes))
-            head.size >= 2 && head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte() ->
-                fromZip(java.io.SequenceInputStream(ByteArrayInputStream(head), rest), maxBytes)
-            else -> emptyList()
-        }.distinct()
+    /** What a scan saw, so a "no key" result can say why. */
+    data class Scan(
+        val keys: List<Key>,
+        val source: Source,
+        val snoopEntries: List<String>, // btsnoop entries seen (names, or "(raw file)")
+        val records: Int,               // btsnoop records parsed
+        val smpPackets: Int,            // SMP PDUs of any kind
+        val identityPdus: Int,          // SMP Identity Information PDUs (code 0x08)
+        val rawSnoop: ByteArray?,       // the most relevant snoop bytes, for exporting a small file
+    ) {
+        val diagnosis: String
+            get() = when {
+                keys.isNotEmpty() -> "Found ${keys.size} identity key(s)."
+                source == Source.NOT_RECOGNISED -> "This file is neither a btsnoop log nor a zip with one."
+                snoopEntries.isEmpty() -> "The zip has no Bluetooth snoop log. Samsung bug reports sometimes omit it; " +
+                    "try sharing the snoop log file directly, or a different export."
+                smpPackets == 0 -> "Snoop log read ($records packets), but no pairing (SMP) traffic in it. " +
+                    "The log probably doesn't cover the pairing: enable the snoop log, turn Bluetooth off/on, then pair."
+                identityPdus == 0 -> "Pairing traffic is there ($smpPackets SMP packets) but no identity key was sent. " +
+                    "That happens when the devices were already paired: unpair BOTH sides, then pair again."
+                else -> "Identity key present but couldn't be read; please share the snoop log so it can be checked."
+            }
     }
 
-    private fun fromZip(input: InputStream, maxBytes: Int): List<Key> {
-        val out = mutableListOf<Key>()
+    enum class Source { RAW, ZIP, NOT_RECOGNISED }
+
+    private val MAGIC = "btsnoop\u0000".toByteArray(Charsets.ISO_8859_1)
+
+    /** Back-compat: just the keys. */
+    fun find(input: InputStream, maxBytes: Int = 512 * 1024 * 1024): List<Key> = scan(input, maxBytes).keys
+
+    fun scan(input: InputStream, maxBytes: Int = 512 * 1024 * 1024): Scan {
+        val head = input.readNBytesCompat(MAGIC.size)
+        return when {
+            head.contentEquals(MAGIC) -> {
+                val b = head + input.readNBytesCompat(maxBytes)
+                parse(b).let { r ->
+                    Scan(r.keys.distinct(), Source.RAW, listOf("(raw file)"), r.records, r.smp, r.identity, b)
+                }
+            }
+            head.size >= 2 && head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte() ->
+                fromZip(java.io.SequenceInputStream(ByteArrayInputStream(head), input), maxBytes)
+            else -> Scan(emptyList(), Source.NOT_RECOGNISED, emptyList(), 0, 0, 0, null)
+        }
+    }
+
+    private fun fromZip(input: InputStream, maxBytes: Int): Scan {
+        val keys = mutableListOf<Key>()
+        val entries = mutableListOf<String>()
+        var records = 0
+        var smp = 0
+        var identity = 0
+        var best: ByteArray? = null
+        var bestScore = -1
         ZipInputStream(input).use { z ->
             while (true) {
                 val e = z.nextEntry ?: break
-                val n = e.name.lowercase()
                 if (e.isDirectory) continue
+                val n = e.name.lowercase()
                 when {
                     n.contains("btsnoop") -> {
                         val b = z.readNBytesCompat(maxBytes)
-                        if (b.size >= MAGIC.size && b.copyOfRange(0, MAGIC.size).contentEquals(MAGIC)) out += parse(b)
+                        if (b.size >= MAGIC.size && b.copyOfRange(0, MAGIC.size).contentEquals(MAGIC)) {
+                            entries += e.name
+                            val r = parse(b)
+                            keys += r.keys
+                            records += r.records; smp += r.smp; identity += r.identity
+                            val score = r.identity * 1_000_000 + r.smp * 1000 + r.records
+                            if (score > bestScore) { bestScore = score; best = b }
+                        }
                     }
-                    n.endsWith(".zip") -> out += fromZip(ByteArrayInputStream(z.readNBytesCompat(maxBytes)), maxBytes)
+                    n.endsWith(".zip") -> {
+                        val inner = fromZip(ByteArrayInputStream(z.readNBytesCompat(maxBytes)), maxBytes)
+                        keys += inner.keys; entries += inner.snoopEntries
+                        records += inner.records; smp += inner.smpPackets; identity += inner.identityPdus
+                        val score = inner.identityPdus * 1_000_000 + inner.smpPackets * 1000 + inner.records
+                        if (inner.rawSnoop != null && score > bestScore) { bestScore = score; best = inner.rawSnoop }
+                    }
                 }
             }
         }
-        return out
+        return Scan(keys.distinct(), Source.ZIP, entries, records, smp, identity, best)
     }
 
-    fun parse(b: ByteArray): List<Key> {
-        if (b.size < 16 || !b.copyOfRange(0, 8).contentEquals(MAGIC)) return emptyList()
+    private data class Parsed(val keys: List<Key>, val records: Int, val smp: Int, val identity: Int)
+
+    private fun parse(b: ByteArray): Parsed {
+        if (b.size < 16 || !b.copyOfRange(0, 8).contentEquals(MAGIC)) return Parsed(emptyList(), 0, 0, 0)
         val datalink = be32(b, 12)
         val out = mutableListOf<Key>()
-        // last IRK per direction, waiting for its identity address PDU
-        val pending = HashMap<Boolean, String>()
+        var records = 0
+        var smpCount = 0
+        var identityCount = 0
+        val pending = HashMap<Boolean, String>()   // last IRK per direction, awaiting its address PDU
         var i = 16
         while (i + 24 <= b.size) {
             val incl = be32(b, i + 4)
             val flags = be32(b, i + 8)
             val p = i + 24
             if (incl < 0 || p + incl > b.size) break
+            records++
             val received = (flags and 1) == 1
             val acl: Int? = when (datalink) {
                 1002 -> if (incl > 0 && b[p].toInt() == 0x02) p + 1 else null      // H4: type byte first
@@ -76,8 +132,10 @@ object Btsnoop {
                 else -> null
             }
             if (acl != null) smp(b, acl, p + incl)?.let { (code, payload) ->
+                smpCount++
                 when {
                     code == 0x08 && payload.size >= 16 -> {
+                        identityCount++
                         val irk = payload.copyOfRange(0, 16).toHex()
                         pending[received] = irk
                         out += Key(received, irk, null, null)
@@ -94,7 +152,7 @@ object Btsnoop {
             }
             i = p + incl
         }
-        return out
+        return Parsed(out, records, smpCount, identityCount)
     }
 
     /** ACL packet at [s] (no type byte) -> SMP (code, payload) if it is one. */

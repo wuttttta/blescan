@@ -11,6 +11,7 @@ import io.github.wuttttta.blescan.capture.CaptureFormat
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -260,5 +261,38 @@ class BtsnoopTest {
 
     @Test fun notALog() {
         assertTrue(io.github.wuttttta.blescan.ble.Btsnoop.find("hello world".byteInputStream()).isEmpty())
+        val s = io.github.wuttttta.blescan.ble.Btsnoop.scan("hello world".byteInputStream())
+        assertEquals(io.github.wuttttta.blescan.ble.Btsnoop.Source.NOT_RECOGNISED, s.source)
+        assertTrue(s.diagnosis.contains("neither"))
+    }
+
+    @Test fun diagnosesAlreadyBonded() {
+        // SMP traffic (a Pairing Request, code 0x01) but no Identity Information: already-bonded case.
+        val log = "btsnoop\u0000".toByteArray(Charsets.ISO_8859_1) + be32(1) + be32(1002) +
+            record(true, smp(0x0006, 0x01, byteArrayOf(0x03, 0x00, 0x01, 0x10, 0x00, 0x00, 0x00)))
+        val s = io.github.wuttttta.blescan.ble.Btsnoop.scan(log.inputStream())
+        assertTrue(s.keys.isEmpty())
+        assertEquals(1, s.smpPackets)
+        assertEquals(0, s.identityPdus)
+        assertTrue(s.diagnosis, s.diagnosis.contains("already paired"))
+        assertNotNull(s.rawSnoop)
+    }
+
+    @Test fun diagnosesNoSnoopInZip() {
+        val bos = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(bos).use { z ->
+            z.putNextEntry(java.util.zip.ZipEntry("main_entry.txt")); z.write("no bt here".toByteArray()); z.closeEntry()
+        }
+        val s = io.github.wuttttta.blescan.ble.Btsnoop.scan(bos.toByteArray().inputStream())
+        assertEquals(io.github.wuttttta.blescan.ble.Btsnoop.Source.ZIP, s.source)
+        assertTrue(s.snoopEntries.isEmpty())
+        assertTrue(s.diagnosis, s.diagnosis.contains("no Bluetooth snoop log"))
+    }
+
+    @Test fun scanReportsRecordsAndExport() {
+        val s = io.github.wuttttta.blescan.ble.Btsnoop.scan(log().inputStream())
+        assertEquals(2, s.keys.size)
+        assertEquals(2, s.identityPdus)   // peer Identity Information + own Identity Information
+        assertTrue(s.records >= 4)
     }
 }

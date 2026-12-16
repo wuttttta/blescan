@@ -331,18 +331,21 @@ private fun DevicesTab(running: Boolean) {
     fun save(a: Allowlist) { AllowlistStore.save(ctx, a); allow = a }
 
     var keys by remember { mutableStateOf<List<Btsnoop.Key>?>(null) }
+    var snoopExport by remember { mutableStateOf<ByteArray?>(null) }   // snoop bytes to offer for sharing
     val scope = rememberCoroutineScope()
     val pickLog = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        msg = "Reading the log…"
+        msg = "Reading the log… (a bug report can take a few seconds)"
         scope.launch {
-            val found = withContext(Dispatchers.IO) {
-                runCatching { ctx.contentResolver.openInputStream(uri)!!.use { Btsnoop.find(it.buffered()) } }
+            val res = withContext(Dispatchers.IO) {
+                runCatching { ctx.contentResolver.openInputStream(uri)!!.use { Btsnoop.scan(it.buffered()) } }
             }
-            found.onSuccess {
-                msg = if (it.isEmpty()) "No identity key in that file. Was the snoop log on (full, not filtered) " +
-                    "while the two devices paired? Pair again after turning it on." else null
-                keys = it.ifEmpty { null }
+            res.onSuccess { scan ->
+                msg = scan.diagnosis
+                keys = scan.keys.ifEmpty { null }
+                // If we couldn't get a key but did find a snoop log, offer to share just that
+                // (small) file, since the whole bug report is too big to attach.
+                snoopExport = if (scan.keys.isEmpty()) scan.rawSnoop else null
             }.onFailure { msg = "Couldn't read that file: ${it.message}" }
         }
     }
@@ -371,6 +374,13 @@ private fun DevicesTab(running: Boolean) {
             }) { Text("Paste") }
         }
         OutlinedButton(onClick = { pickLog.launch(arrayOf("*/*")) }) { Text("IRK from Bluetooth log…") }
+        snoopExport?.let { bytes ->
+            OutlinedButton(onClick = {
+                val f = File(Captures.dir(ctx), "btsnoop-export.log")
+                f.writeBytes(bytes)
+                share(ctx, f)
+            }) { Text("Share snoop log (%.1f KB)".format(bytes.size / 1024.0)) }
+        }
         msg?.let { Text(it, fontSize = 12.sp) }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(allow.devices.size) { i ->
