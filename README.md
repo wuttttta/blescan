@@ -18,10 +18,13 @@ captures in a CSV format that the lab's host pipeline (`host/ingest.py --android
   To keep recognising one, give its entry the device's **IRK** (identity resolving key); the app
   checks each address against it, the way a paired device does. An address alone stops
   matching at the next rotation.
-- **Passive scanning only.** Normal Android scans are *active*: they send a scan request to every
-  nearby advertiser, neighbours' devices included. This app only scans when Android offers passive
-  scanning (`ScanSettings.setScanType(SCAN_TYPE_PASSIVE)`, Android 16 QPR2 / API 36.1 and up);
-  on older Android it refuses and says so. It never connects to anything.
+- **Passive by default.** Normal Android scans are *active*: they send a scan request to every
+  nearby advertiser, neighbours' devices included. By default this app scans passively
+  (`ScanSettings.setScanType(SCAN_TYPE_PASSIVE)`, Android 16 QPR2 / API 36.1 and up), so it sends
+  nothing. The **Active scan** switch (off by default) uses the normal Android scan instead: it
+  also gets scan responses (often more data, e.g. the name), at the cost of those scan requests.
+  Without passive support, scanning needs the switch on. The capture header records `scan_type`.
+  It never connects to anything.
 - Enrollment ("Enroll a device") shows only devices held right against the phone
   (≥ −40 dBm), on screen only, so you can add your own device's address.
 

@@ -58,6 +58,7 @@ data class ScanState(
     val file: String? = null,
     val error: String? = null,
     val nearRssi: Int = -40,
+    val active: Boolean = false,
     val loudestOther: Int? = null,   // strongest non-allowlisted signal in the last 3 s (no address kept)
 )
 
@@ -113,6 +114,7 @@ class ScanService : Service() {
         const val ACTION_STOP = "io.github.wuttttta.blescan.STOP"
         const val EXTRA_ENROLL = "enroll"
         const val EXTRA_NEAR = "near_rssi"
+        const val EXTRA_ACTIVE = "active"
         /** Enrollment only shows devices this loud (dBm): held right next to this one. */
         const val NEAR_RSSI = -40
         private const val NOTIF_ID = 1
@@ -121,13 +123,14 @@ class ScanService : Service() {
         private val _state = MutableStateFlow(ScanState())
         val state: StateFlow<ScanState> = _state
 
-        fun start(ctx: Context, enroll: Boolean, nearRssi: Int = NEAR_RSSI) {
+        fun start(ctx: Context, enroll: Boolean, nearRssi: Int = NEAR_RSSI, active: Boolean = false) {
             _state.value = _state.value.copy(error = null)
             ContextCompat.startForegroundService(
                 ctx, Intent(ctx, ScanService::class.java).setAction(ACTION_START)
                     .putExtra(EXTRA_ENROLL, enroll)
                     // Never wider than -60 dBm: beyond that, other people's devices would show up.
                     .putExtra(EXTRA_NEAR, nearRssi.coerceIn(-60, -30))
+                    .putExtra(EXTRA_ACTIVE, active)
             )
         }
 
@@ -166,6 +169,7 @@ class ScanService : Service() {
     private val near = HashMap<String, MutNear>()   // memory only, enrollment view
     private var lastNotifMs = 0L
     private var nearRssi = NEAR_RSSI
+    private var activeMode = false
     private var loudestOther = -127
     private var loudestOtherMs = 0L
 
@@ -189,6 +193,7 @@ class ScanService : Service() {
                 if (!running) startCapture(
                     intent.getBooleanExtra(EXTRA_ENROLL, false),
                     intent.getIntExtra(EXTRA_NEAR, NEAR_RSSI).coerceIn(-60, -30),
+                    intent.getBooleanExtra(EXTRA_ACTIVE, false),
                 )
             }
             else -> {
@@ -248,7 +253,7 @@ class ScanService : Service() {
         getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildNotification(text))
     }
 
-    private fun startCapture(enrollMode: Boolean, nearDbm: Int) {
+    private fun startCapture(enrollMode: Boolean, nearDbm: Int, active: Boolean) {
         val adapter = getSystemService(BluetoothManager::class.java)?.adapter
         if (adapter == null || !adapter.isEnabled) return fail("Bluetooth is off.")
 
@@ -261,15 +266,16 @@ class ScanService : Service() {
             b.setLegacy(false)
             b.setPhy(ScanSettings.PHY_LE_ALL_SUPPORTED)
         }
-        // The project rule: never send scan requests to other people's devices. Active
-        // scanning would, so without passive scanning we don't scan at all.
-        if (!PassiveScan.apply(b)) {
+        // Default (the lab brief's rule): passive, no scan requests to anyone. Active scanning is the
+        // normal Android scan; the user opts in with the "Active scan" switch. It sends a scan
+        // request to every scannable device in range and adds their scan responses to the data.
+        if (!active && !PassiveScan.apply(b)) {
             return fail(
                 "This Android (SDK ${Build.VERSION.SDK_INT}) has no passive BLE scanning " +
-                    "(needs Android 16 QPR2 / API 36.1). Active scanning would send scan requests " +
-                    "to neighbours' devices, so this app refuses to scan here."
+                    "(needs Android 16 QPR2 / API 36.1). Turn on \"Active scan\" to scan the normal Android way."
             )
         }
+        activeMode = active
 
         allow = AllowlistStore.load(this)
         if (!enrollMode && allow.devices.isEmpty()) {
@@ -296,7 +302,7 @@ class ScanService : Service() {
                                 "app" to version,
                                 "model" to "${Build.MANUFACTURER} ${Build.MODEL}",
                                 "sdk" to Build.VERSION.SDK_INT.toString(),
-                                "scan_type" to "passive",
+                                "scan_type" to if (active) "active" else "passive",
                                 "extended" to ext.toString(),
                                 "devices" to allow.labels.joinToString("+"),
                             )
@@ -408,6 +414,7 @@ class ScanService : Service() {
                 file = file?.name,
                 error = _state.value.error,
                 nearRssi = nearRssi,
+                active = activeMode,
                 loudestOther = if (System.currentTimeMillis() - loudestOtherMs <= 3000) loudestOther else null,
             )
         }

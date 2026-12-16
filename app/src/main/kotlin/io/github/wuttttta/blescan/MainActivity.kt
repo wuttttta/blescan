@@ -37,6 +37,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -134,17 +135,33 @@ private fun CaptureTab(state: ScanState) {
     var addTarget by remember { mutableStateOf<NearStat?>(null) }
     var near by remember { mutableIntStateOf(ScanService.NEAR_RSSI) }
     val passive = remember { PassiveScan.supported() }
+    val prefs = remember { ctx.getSharedPreferences("settings", Context.MODE_PRIVATE) }
+    var active by remember { mutableStateOf(prefs.getBoolean("active_scan", false)) }
+    val canScan = (passive || active) && missing.isEmpty()
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
 
         InfoCard(
-            if (passive) "Passive scanning available (SDK ${Build.VERSION.SDK_INT}). This app never sends scan requests."
-            else "No passive scanning on this Android (SDK ${Build.VERSION.SDK_INT}; needs Android 16 QPR2 / API 36.1). " +
-                "Active scanning would send scan requests to neighbours' devices, so this device can't scan. " +
-                "It can still be the target, and you can edit the allowlist here.",
-            warn = !passive,
+            when {
+                active -> "Active scan ON: the normal Android scan. Also reads scan responses (more data, often " +
+                    "louder), but sends a scan request to every device in range, not only ours."
+                passive -> "Passive scanning (SDK ${Build.VERSION.SDK_INT}): this app sends no scan requests."
+                else -> "No passive scanning on this Android (SDK ${Build.VERSION.SDK_INT}; needs Android 16 QPR2 / " +
+                    "API 36.1). Turn on Active scan below to scan the normal Android way."
+            },
+            warn = active || !passive,
         )
+        if (!state.running) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(checked = active, onCheckedChange = {
+                    active = it
+                    prefs.edit().putBoolean("active_scan", it).apply()
+                })
+                Spacer(Modifier.width(8.dp))
+                Text("Active scan (sends scan requests; off = passive)", fontSize = 13.sp)
+            }
+        }
 
         if (missing.isNotEmpty()) {
             InfoCard("Needs permissions: Bluetooth (nearby devices), location (Android only returns every " +
@@ -158,10 +175,10 @@ private fun CaptureTab(state: ScanState) {
             if (state.running) {
                 Button(onClick = { ScanService.stop(ctx) }) { Text(if (state.enroll) "Stop enrolling" else "Stop capture") }
             } else {
-                Button(enabled = passive && missing.isEmpty(), onClick = { ScanService.start(ctx, enroll = false) }) {
+                Button(enabled = canScan, onClick = { ScanService.start(ctx, enroll = false, active = active) }) {
                     Text("Start capture")
                 }
-                OutlinedButton(enabled = passive && missing.isEmpty(), onClick = { ScanService.start(ctx, enroll = true, nearRssi = near) }) {
+                OutlinedButton(enabled = canScan, onClick = { ScanService.start(ctx, enroll = true, nearRssi = near, active = active) }) {
                     Text("Enroll a device")
                 }
             }
