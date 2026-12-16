@@ -132,6 +132,7 @@ private fun CaptureTab(state: ScanState) {
         missing = missingPermissions(ctx)
     }
     var addTarget by remember { mutableStateOf<NearStat?>(null) }
+    var near by remember { mutableIntStateOf(ScanService.NEAR_RSSI) }
     val passive = remember { PassiveScan.supported() }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
@@ -160,8 +161,17 @@ private fun CaptureTab(state: ScanState) {
                 Button(enabled = passive && missing.isEmpty(), onClick = { ScanService.start(ctx, enroll = false) }) {
                     Text("Start capture")
                 }
-                OutlinedButton(enabled = passive && missing.isEmpty(), onClick = { ScanService.start(ctx, enroll = true) }) {
+                OutlinedButton(enabled = passive && missing.isEmpty(), onClick = { ScanService.start(ctx, enroll = true, nearRssi = near) }) {
                     Text("Enroll a device")
+                }
+            }
+        }
+        if (!state.running) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Enroll range", fontSize = 13.sp)
+                listOf(-40 to "touching", -50 to "≈10 cm", -60 to "≈30 cm").forEach { (v, l) ->
+                    RadioButton(selected = near == v, onClick = { near = v })
+                    Text("$v ($l)", fontSize = 12.sp)
                 }
             }
         }
@@ -174,12 +184,29 @@ private fun CaptureTab(state: ScanState) {
                 fontFamily = FontFamily.Monospace, fontSize = 13.sp,
             )
             state.file?.let { Text("file: $it", fontSize = 12.sp) }
+            if (state.running && secs >= 10) {
+                when {
+                    state.packets == 0L -> InfoCard("Hearing nothing at all. Is Location on? (Android returns no " +
+                        "Bluetooth scan results without it.) Is Bluetooth on?", warn = true)
+                    !state.enroll && state.kept == 0L -> InfoCard("Hearing other devices, but none of yours. Either " +
+                        "yours isn't advertising right now (Android only advertises for some features: open its " +
+                        "Bluetooth settings or Quick Share to make it), or its address rotated and no longer " +
+                        "matches (re-enroll, or use its IRK).", warn = true)
+                }
+            }
         }
 
         if (state.running && state.enroll) {
-            Text("Hold the other device right against this one. Only devices at ≥ ${ScanService.NEAR_RSSI} dBm " +
+            Text("Hold the other device right against this one. Only devices at ≥ ${state.nearRssi} dBm " +
                 "are shown; nothing here is saved.", fontSize = 13.sp)
-            if (state.near.isEmpty()) Text("(nothing that close yet)", fontSize = 13.sp)
+            if (state.near.isEmpty()) {
+                Text("(nothing that close yet)", fontSize = 13.sp)
+                Text(state.loudestOther?.let {
+                    "Loudest device heard right now: $it dBm. If yours is touching and still below ${state.nearRssi}, " +
+                        "stop and pick a wider range; if this barely changes when you bring yours close, it isn't advertising " +
+                        "(open its Bluetooth settings to make it)."
+                } ?: "No device heard in the last 3 s.", fontSize = 12.sp)
+            }
             state.near.forEach { n ->
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(10.dp)) {

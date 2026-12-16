@@ -57,6 +57,8 @@ data class ScanState(
     val near: List<NearStat> = emptyList(),
     val file: String? = null,
     val error: String? = null,
+    val nearRssi: Int = -40,
+    val loudestOther: Int? = null,   // strongest non-allowlisted signal in the last 3 s (no address kept)
 )
 
 /**
@@ -110,6 +112,7 @@ class ScanService : Service() {
         const val ACTION_START = "io.github.wuttttta.blescan.START"
         const val ACTION_STOP = "io.github.wuttttta.blescan.STOP"
         const val EXTRA_ENROLL = "enroll"
+        const val EXTRA_NEAR = "near_rssi"
         /** Enrollment only shows devices this loud (dBm): held right next to this one. */
         const val NEAR_RSSI = -40
         private const val NOTIF_ID = 1
@@ -118,10 +121,13 @@ class ScanService : Service() {
         private val _state = MutableStateFlow(ScanState())
         val state: StateFlow<ScanState> = _state
 
-        fun start(ctx: Context, enroll: Boolean) {
+        fun start(ctx: Context, enroll: Boolean, nearRssi: Int = NEAR_RSSI) {
             _state.value = _state.value.copy(error = null)
             ContextCompat.startForegroundService(
-                ctx, Intent(ctx, ScanService::class.java).setAction(ACTION_START).putExtra(EXTRA_ENROLL, enroll)
+                ctx, Intent(ctx, ScanService::class.java).setAction(ACTION_START)
+                    .putExtra(EXTRA_ENROLL, enroll)
+                    // Never wider than -60 dBm: beyond that, other people's devices would show up.
+                    .putExtra(EXTRA_NEAR, nearRssi.coerceIn(-60, -30))
             )
         }
 
@@ -159,6 +165,9 @@ class ScanService : Service() {
     private val devs = HashMap<String, MutDev>()
     private val near = HashMap<String, MutNear>()   // memory only, enrollment view
     private var lastNotifMs = 0L
+    private var nearRssi = NEAR_RSSI
+    private var loudestOther = -127
+    private var loudestOtherMs = 0L
 
     private val tick = object : Runnable {
         override fun run() {
@@ -177,7 +186,10 @@ class ScanService : Service() {
             ACTION_START -> {
                 // Must enter the foreground promptly, even if we are about to refuse.
                 if (!enterForeground()) return START_NOT_STICKY
-                if (!running) startCapture(intent.getBooleanExtra(EXTRA_ENROLL, false))
+                if (!running) startCapture(
+                    intent.getBooleanExtra(EXTRA_ENROLL, false),
+                    intent.getIntExtra(EXTRA_NEAR, NEAR_RSSI).coerceIn(-60, -30),
+                )
             }
             else -> {
                 stopCapture()
@@ -236,7 +248,7 @@ class ScanService : Service() {
         getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildNotification(text))
     }
 
-    private fun startCapture(enrollMode: Boolean) {
+    private fun startCapture(enrollMode: Boolean, near: Int) {
         val adapter = getSystemService(BluetoothManager::class.java)?.adapter
         if (adapter == null || !adapter.isEnabled) return fail("Bluetooth is off.")
 
@@ -266,6 +278,8 @@ class ScanService : Service() {
 
         synchronized(lock) {
             enroll = enrollMode
+            nearRssi = near
+            loudestOther = -127; loudestOtherMs = 0L
             packets = 0; kept = 0; dropped = 0
             devs.clear(); near.clear()
             startedMs = System.currentTimeMillis()
@@ -349,7 +363,12 @@ class ScanService : Service() {
             if (m == null) {
                 // Not ours: counted, and (enrollment only) shown while held right next to us.
                 dropped++
-                if (enroll && r.rssi >= NEAR_RSSI) {
+                val now = System.currentTimeMillis()
+                if (r.rssi > loudestOther || now - loudestOtherMs > 3000) {
+                    loudestOther = r.rssi
+                    loudestOtherMs = now
+                }
+                if (enroll && r.rssi >= nearRssi) {
                     val n = near.getOrPut(addr) { MutNear(addr, Addr.kind(addr, type)) }
                     n.packets++
                     n.maxRssi = maxOf(n.maxRssi, r.rssi)
@@ -388,6 +407,8 @@ class ScanService : Service() {
                     .map { NearStat(it.addr, it.kind, it.packets, it.maxRssi, it.adv) },
                 file = file?.name,
                 error = _state.value.error,
+                nearRssi = nearRssi,
+                loudestOther = if (System.currentTimeMillis() - loudestOtherMs <= 3000) loudestOther else null,
             )
         }
     }
