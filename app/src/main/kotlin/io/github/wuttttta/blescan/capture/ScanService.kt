@@ -248,7 +248,7 @@ class ScanService : Service() {
         getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildNotification(text))
     }
 
-    private fun startCapture(enrollMode: Boolean, near: Int) {
+    private fun startCapture(enrollMode: Boolean, nearDbm: Int) {
         val adapter = getSystemService(BluetoothManager::class.java)?.adapter
         if (adapter == null || !adapter.isEnabled) return fail("Bluetooth is off.")
 
@@ -278,7 +278,7 @@ class ScanService : Service() {
 
         synchronized(lock) {
             enroll = enrollMode
-            nearRssi = near
+            nearRssi = nearDbm
             loudestOther = -127; loudestOtherMs = 0L
             packets = 0; kept = 0; dropped = 0
             devs.clear(); near.clear()
