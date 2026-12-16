@@ -202,3 +202,63 @@ class LinkabilityTest {
         assertEquals(io.github.wuttttta.blescan.capture.Linkability.Outcome.NONE, v["carryover"])
     }
 }
+
+class BtsnoopTest {
+    private fun be32(v: Int) = byteArrayOf((v ushr 24).toByte(), (v ushr 16).toByte(), (v ushr 8).toByte(), v.toByte())
+
+    private fun record(received: Boolean, pkt: ByteArray): ByteArray =
+        be32(pkt.size) + be32(pkt.size) + be32(if (received) 1 else 0) + be32(0) + ByteArray(8) + pkt
+
+    /** H4 ACL packet carrying one SMP PDU on [cid]. */
+    private fun smp(cid: Int, code: Int, payload: ByteArray): ByteArray {
+        val l2 = byteArrayOf(code.toByte()) + payload
+        val aclData = byteArrayOf(l2.size.toByte(), 0, cid.toByte(), 0) + l2
+        return byteArrayOf(0x02, 0x40, 0x20, aclData.size.toByte(), 0) + aclData   // handle 0x040, PB=2 (start)
+    }
+
+    private val peerIrk = ByteArray(16) { (it + 1).toByte() }          // 01..10 as on the wire
+    private val ownIrk = ByteArray(16) { (0xa0 + it).toByte() }
+
+    private fun log(): ByteArray =
+        "btsnoop\u0000".toByteArray(Charsets.ISO_8859_1) + be32(1) + be32(1002) +
+            record(false, byteArrayOf(0x01, 0x03, 0x0c, 0x00)) +                                   // HCI reset cmd
+            record(true, smp(0x0006, 0x08, peerIrk)) +
+            record(true, smp(0x0006, 0x09, byteArrayOf(0x00, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11))) +
+            record(false, smp(0x0007, 0x08, ownIrk))
+
+    @Test fun findsKeysInSnoopLog() {
+        val keys = io.github.wuttttta.blescan.ble.Btsnoop.find(log().inputStream())
+        assertEquals(2, keys.size)
+        val peer = keys.single { it.received }
+        assertEquals(peerIrk.toHex(), peer.irkLsbHex)
+        assertEquals("11:22:33:44:55:66", peer.identityAddr)
+        assertEquals(0, peer.identityType)
+        val own = keys.single { !it.received }
+        assertEquals(ownIrk.toHex(), own.irkLsbHex)
+        assertNull(own.identityAddr)
+    }
+
+    @Test fun findsKeysInsideBugReportZip() {
+        val bos = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(bos).use { z ->
+            z.putNextEntry(java.util.zip.ZipEntry("bugreport.txt")); z.write("hello".toByteArray()); z.closeEntry()
+            z.putNextEntry(java.util.zip.ZipEntry("FS/data/misc/bluetooth/logs/btsnoop_hci.log")); z.write(log()); z.closeEntry()
+        }
+        val keys = io.github.wuttttta.blescan.ble.Btsnoop.find(bos.toByteArray().inputStream())
+        assertEquals(2, keys.size)
+    }
+
+    @Test fun irkFromLogResolvesAddresses() {
+        // The wire (lsb) IRK stored with irk_order = lsb must resolve RPAs made with the msb key.
+        val msb = peerIrk.reversedArray()
+        val prand = hexToBytes("4a1b2c")
+        val hash = Rpa.ah(msb, prand)
+        val rpa = (prand + hash).toHex().chunked(2).joinToString(":")
+        val a = Allowlist(listOf(DeviceEntry("tablet", irk = peerIrk.toHex(), irkOrder = "lsb")))
+        assertEquals("tablet", a.match(rpa, Addr.TYPE_RANDOM)?.label)
+    }
+
+    @Test fun notALog() {
+        assertTrue(io.github.wuttttta.blescan.ble.Btsnoop.find("hello world".byteInputStream()).isEmpty())
+    }
+}

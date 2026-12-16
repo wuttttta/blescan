@@ -50,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,6 +66,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.wuttttta.blescan.ble.Addr
 import io.github.wuttttta.blescan.ble.Allowlist
+import io.github.wuttttta.blescan.ble.Btsnoop
 import io.github.wuttttta.blescan.ble.DeviceEntry
 import io.github.wuttttta.blescan.capture.AllowlistStore
 import io.github.wuttttta.blescan.capture.Captures
@@ -73,6 +75,9 @@ import io.github.wuttttta.blescan.capture.PassiveScan
 import io.github.wuttttta.blescan.capture.ScanService
 import io.github.wuttttta.blescan.capture.ScanState
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -325,6 +330,23 @@ private fun DevicesTab(running: Boolean) {
 
     fun save(a: Allowlist) { AllowlistStore.save(ctx, a); allow = a }
 
+    var keys by remember { mutableStateOf<List<Btsnoop.Key>?>(null) }
+    val scope = rememberCoroutineScope()
+    val pickLog = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        msg = "Reading the log…"
+        scope.launch {
+            val found = withContext(Dispatchers.IO) {
+                runCatching { ctx.contentResolver.openInputStream(uri)!!.use { Btsnoop.find(it.buffered()) } }
+            }
+            found.onSuccess {
+                msg = if (it.isEmpty()) "No identity key in that file. Was the snoop log on (full, not filtered) " +
+                    "while the two devices paired? Pair again after turning it on." else null
+                keys = it.ifEmpty { null }
+            }.onFailure { msg = "Couldn't read that file: ${it.message}" }
+        }
+    }
+
     Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Our devices. Only these are ever written to a capture.", fontSize = 13.sp)
         if (running) Text("Changes apply from the next capture.", fontSize = 12.sp, color = Color(0xFFB26A00))
@@ -348,6 +370,7 @@ private fun DevicesTab(running: Boolean) {
                 }
             }) { Text("Paste") }
         }
+        OutlinedButton(onClick = { pickLog.launch(arrayOf("*/*")) }) { Text("IRK from Bluetooth log…") }
         msg?.let { Text(it, fontSize = 12.sp) }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(allow.devices.size) { i ->
@@ -369,6 +392,20 @@ private fun DevicesTab(running: Boolean) {
         }
     }
 
+    keys?.let { ks ->
+        KeysDialog(ks, allow, onDismiss = { keys = null }) { label, key ->
+            val list = allow.devices.toMutableList()
+            val i = list.indexOfFirst { it.label == label }
+            val addr = key.identityAddr?.takeIf { key.identityType == 0 }   // a public identity address is stable too
+            if (i >= 0) list[i] = list[i].copy(irk = key.irkLsbHex, irkOrder = "lsb",
+                macs = (list[i].macs + listOfNotNull(addr)).distinct())
+            else list += DeviceEntry(label = label, irk = key.irkLsbHex, irkOrder = "lsb", macs = listOfNotNull(addr))
+            save(Allowlist(list))
+            msg = "IRK saved for $label: it now matches every address $label uses."
+            keys = null
+        }
+    }
+
     editing?.let { (i, d) ->
         EditDeviceDialog(d, others = allow.devices.filterIndexed { j, _ -> j != i }.map { it.label },
             onDismiss = { editing = null }) { nd ->
@@ -378,6 +415,42 @@ private fun DevicesTab(running: Boolean) {
             editing = null
         }
     }
+}
+
+@Composable
+private fun KeysDialog(keys: List<Btsnoop.Key>, allow: Allowlist, onDismiss: () -> Unit,
+                       onUse: (String, Btsnoop.Key) -> Unit) {
+    var chosen by remember { mutableStateOf<Btsnoop.Key?>(null) }
+    var label by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Identity keys found") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("\"From the other device\" is the one to use on this device. \"This device's own\" is " +
+                    "for the other device's allowlist.", fontSize = 12.sp)
+                keys.forEach { k ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = chosen == k, onClick = { chosen = k })
+                        Column {
+                            Text(if (k.received) "From the other device" else "This device's own",
+                                fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text("IRK ${k.irkLsbHex.take(8)}…" + (k.identityAddr?.let { "  id $it" } ?: ""),
+                                fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                        }
+                    }
+                }
+                OutlinedTextField(label, { label = it.trim() }, label = { Text("Device label") }, singleLine = true)
+                if (allow.labels.isNotEmpty()) Row { allow.labels.forEach { l -> TextButton(onClick = { label = l }) { Text(l) } } }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = chosen != null && label.isNotBlank() &&
+                label.none { it == '/' || it == '=' || it == ',' || it.isWhitespace() },
+                onClick = { onUse(label, chosen!!) }) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable
