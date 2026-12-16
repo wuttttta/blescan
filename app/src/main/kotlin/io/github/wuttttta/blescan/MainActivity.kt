@@ -180,7 +180,9 @@ private fun CaptureTab(state: ScanState) {
             val secs = ((System.currentTimeMillis() - state.startedMs) / 1000).coerceAtLeast(0)
             Text(
                 (if (state.running) "${secs}s  " else "stopped  ") +
-                    "packets ${state.packets} · ours ${state.kept} · others dropped ${state.dropped}",
+                    if (state.enroll) "heard ${state.packets} packets from devices around (scanner works); " +
+                        "showing only those at ≥ ${state.nearRssi} dBm"
+                    else "packets ${state.packets} · ours ${state.kept} · others dropped ${state.dropped}",
                 fontFamily = FontFamily.Monospace, fontSize = 13.sp,
             )
             state.file?.let { Text("file: $it", fontSize = 12.sp) }
