@@ -36,6 +36,12 @@ captures in a CSV format that the lab's host pipeline (`host/ingest.py --android
    capture (colour = address, grey = silent), then the events: silences, each new address, and
    whether the payload stayed the same across the address change (if it did, the old and new
    addresses can be linked: the carry-over leak of Becker et al., PoPETs 2019).
+   The **Fingerprinting** card on the same screen scores five re-identification methods on the
+   capture: whenever a new address appears, each method guesses (without the allowlist) which
+   address that went quiet it continues: payload **carryover** (a ≥4-byte field kept), payload
+   **shape** (same field layout / company IDs), **handover** (starts as the other stops), same
+   advertising **interval**, same **RSSI**. With the device's IRK in the allowlist, every address
+   of that device carries its label, so each guess is checked: correct, wrong, tie, or no link.
 5. **Files → Share** sends the file elsewhere, e.g. to the lab's host pipeline:
    `python host/ingest.py --android-csv blescan-….csv --devices allowlist.json`
 

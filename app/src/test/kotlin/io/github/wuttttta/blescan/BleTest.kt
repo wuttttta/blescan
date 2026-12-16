@@ -147,3 +147,58 @@ class TimelineTest {
         assertTrue(io.github.wuttttta.blescan.capture.Timeline.compare("0201", "0201").startsWith("payload identical"))
     }
 }
+
+class LinkabilityTest {
+    private val L = io.github.wuttttta.blescan.capture.Linkability
+
+    private fun stream(addr: String, dev: String, fromS: Double, toS: Double, everyS: Double, rssi: Int, adv: String) =
+        generateSequence(fromS) { it + everyS }.takeWhile { it <= toS }
+            .map { io.github.wuttttta.blescan.capture.Linkability.Pkt((it * 1e6).toLong(), addr, dev, rssi, adv) }.toList()
+
+    @Test fun shapesAndTokens() {
+        assertEquals("t01:1 tff:6/0075", L.shapeOf("020106" + "07ff7500aabbccdd"))
+        assertEquals(listOf("ff:7500aabbccdd"), L.tokensOf("020106" + "07ff7500aabbccdd" + "020a08"))
+        assertTrue(L.tokensOf("020106" + "03ff7500").isEmpty())   // too short to identify
+    }
+
+    @Test fun rotationScoring() {
+        val tabAdv = "020106" + "0bff7500010203040506070809"           // stable 9-byte token
+        val phoneAdvOld = "020106" + "07ff4c00aaaaaaaa"
+        val phoneAdvNew = "020106" + "07ff4c00bbbbbbbb"                  // token changes with rotation
+        val pk = stream("41:00:00:00:00:01", "tablet", 0.0, 299.9, 0.2, -50, tabAdv) +
+            stream("41:00:00:00:00:02", "tablet", 300.1, 400.0, 0.2, -50, tabAdv) +
+            stream("42:00:00:00:00:01", "phone", 0.0, 305.0, 0.5, -70, phoneAdvOld) +
+            stream("42:00:00:00:00:02", "phone", 305.3, 400.0, 0.5, -70, phoneAdvNew)
+        val r = L.analyze(pk)
+        assertEquals(2, r.transitions.size)
+        val tab = r.transitions.first { it.device == "tablet" }
+        assertEquals("41:00:00:00:00:01", tab.trueOld)
+        assertTrue(tab.verdicts.all { it.outcome == io.github.wuttttta.blescan.capture.Linkability.Outcome.CORRECT })
+        val ph = r.transitions.first { it.device == "phone" }
+        assertEquals(2, ph.candidates)
+        val v = ph.verdicts.associate { it.method to it.outcome }
+        assertEquals(io.github.wuttttta.blescan.capture.Linkability.Outcome.NONE, v["carryover"])
+        assertEquals(io.github.wuttttta.blescan.capture.Linkability.Outcome.CORRECT, v["shape"])
+        assertEquals(io.github.wuttttta.blescan.capture.Linkability.Outcome.CORRECT, v["handover"])
+        assertEquals(io.github.wuttttta.blescan.capture.Linkability.Outcome.CORRECT, v["interval"])
+        assertEquals(io.github.wuttttta.blescan.capture.Linkability.Outcome.CORRECT, v["rssi"])
+        val carry = r.summary.first { it.method == "carryover" }
+        assertEquals(1, carry.correct)
+        assertEquals(1, carry.none)
+    }
+
+    @Test fun wrongLinkIsCounted() {
+        // The tablet comes back after a reboot (60 s gap) with a new address and a new token,
+        // and at the phone's signal level: RSSI links it to the phone.
+        val pk = stream("41:00:00:00:00:01", "tablet", 0.0, 100.0, 0.2, -50, "020106" + "07ff7500aaaaaaaa") +
+            stream("42:00:00:00:00:01", "phone", 0.0, 120.0, 0.5, -70, "020106" + "07ff4c00cccccccc") +
+            stream("41:00:00:00:00:02", "tablet", 160.0, 260.0, 0.2, -70, "020106" + "07ff7500dddddddd")
+        val r = L.analyze(pk)
+        val t = r.transitions.single()
+        val v = t.verdicts.associate { it.method to it.outcome }
+        assertEquals(io.github.wuttttta.blescan.capture.Linkability.Outcome.WRONG, v["rssi"])
+        assertEquals(io.github.wuttttta.blescan.capture.Linkability.Outcome.CORRECT, v["shape"])
+        assertEquals(io.github.wuttttta.blescan.capture.Linkability.Outcome.NONE, v["handover"])
+        assertEquals(io.github.wuttttta.blescan.capture.Linkability.Outcome.NONE, v["carryover"])
+    }
+}

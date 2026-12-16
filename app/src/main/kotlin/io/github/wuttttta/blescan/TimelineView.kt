@@ -26,6 +26,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.wuttttta.blescan.capture.DeviceTimeline
+import io.github.wuttttta.blescan.capture.Linkability
 import io.github.wuttttta.blescan.capture.Timeline
 import io.github.wuttttta.blescan.capture.TimelineResult
 import java.io.File
@@ -75,7 +76,40 @@ private fun TimelineBody(t: TimelineResult) {
                 fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        item { LinkCard(t.link) }
         items(t.devices, key = { it.label }) { d -> DeviceCard(d, t) }
+    }
+}
+
+@Composable
+private fun LinkCard(r: Linkability.Report) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Fingerprinting: who links a new address to the right device?", fontWeight = FontWeight.Bold)
+            Text("Each method guesses, without the allowlist, which address that went quiet a new address " +
+                "continues; the allowlist (IRK) then says if it was right.", fontSize = 11.sp)
+            Text("%-10s %4s %4s %4s %4s".format("method", "ok", "bad", "tie", "none"),
+                fontFamily = FontFamily.Monospace, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            r.summary.forEach { m ->
+                Text("%-10s %4d %4d %4d %4d".format(m.method, m.correct, m.wrong, m.ambiguous, m.none),
+                    fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+            }
+            r.note?.let { Text(it, fontSize = 11.sp, color = Color(0xFFB26A00)) }
+            r.transitions.takeLast(30).forEach { tr ->
+                Text("+%.0fs %s → %s (%d candidate%s)".format(tr.atS, tr.device, tr.newAddr, tr.candidates,
+                    if (tr.candidates == 1) "" else "s"), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                if (tr.trueOld == null) Text("   none of the candidates is ${tr.device}: a link would be wrong", fontSize = 11.sp)
+                tr.verdicts.forEach { v ->
+                    val mark = when (v.outcome) {
+                        Linkability.Outcome.CORRECT -> "✓"
+                        Linkability.Outcome.WRONG -> "✗"
+                        Linkability.Outcome.AMBIGUOUS -> "≈"
+                        Linkability.Outcome.NONE -> "·"
+                    }
+                    Text("   $mark ${v.method}: ${v.detail}", fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                }
+            }
+        }
     }
 }
 

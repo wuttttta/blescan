@@ -28,6 +28,7 @@ data class TimelineResult(
     val bucketS: Int,
     val devices: List<DeviceTimeline>,
     val malformed: Int,
+    val link: Linkability.Report,
 )
 
 object Timeline {
@@ -103,7 +104,10 @@ object Timeline {
                 if (pk.isEmpty()) 0.0 else pk.map { it.rssi }.average(), buckets, events,
             )
         }
-        return TimelineResult(meta, footer, durationS, bucketS, devices, malformed)
+        val link = Linkability.analyze(per.flatMap { (label, l) ->
+            l.map { Linkability.Pkt(it.us, it.addr, label, it.rssi, it.adv) }
+        })
+        return TimelineResult(meta, footer, durationS, bucketS, devices, malformed, link)
     }
 
     /** What the payload did across an address change: the carry-over signal of Becker et al. */
